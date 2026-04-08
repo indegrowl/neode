@@ -1,192 +1,123 @@
+-- Floating terminal helper for cargo commands (§16)
+local function cargo_float(cmd)
+	local buf = vim.api.nvim_create_buf(false, true)
+	local width = math.floor(vim.o.columns * 0.8)
+	local height = math.floor(vim.o.lines * 0.8)
+	local row = math.floor((vim.o.lines - height) / 2)
+	local col = math.floor((vim.o.columns - width) / 2)
+	vim.api.nvim_open_win(buf, true, {
+		relative = "editor",
+		width = width,
+		height = height,
+		row = row,
+		col = col,
+		style = "minimal",
+		border = "rounded",
+	})
+	vim.fn.termopen(cmd)
+	-- press q in terminal-normal mode to close
+	vim.keymap.set("t", "q", "<C-\\><C-n>:q!<CR>", { buffer = buf, noremap = true })
+	vim.cmd("startinsert")
+end
+
 return {
-  {
-    "mrcjkb/rustaceanvim",
-    version = "^4", -- Recommended
-    ft = { "rust" },
-    config = function()
-      local extension_path = os.getenv('HOME') .. "/.local/share/nvim/mason/packages/codelldb".. "/extension/"
-      local codelldb_path = extension_path .. "adapter/codelldb"
-      -- local liblldb_path = extension_path.. "lldb/lib/liblldb.dylib"
-	-- If you are on Linux, replace the line above with the line below:
-	local liblldb_path = extension_path .. "lldb/lib/liblldb.so"
-      local cfg = require('rustaceanvim.config')
-      vim.g.rustaceanvim = {
-        dap = {
-          adapter = cfg.get_codelldb_adapter(codelldb_path, liblldb_path),
-        },
-        -- Plugin configuration
-        tools = {},
-        -- LSP configuration
-        server = {
-          on_attach = function(client, bufnr)
-            -- General LSP settings and keybindings
-            -- Enable completion triggered by <c-x><c-o>
-            vim.api.nvim_buf_set_option(bufnr, "omnifunc", "v:lua.vim.lsp.omnifunc")
+	"mrcjkb/rustaceanvim",
+	version = "^5",
+	ft = { "rust" },
 
-            -- Mappings.
-            -- See `:help vim.lsp.*` for documentation on any of the below functions
-            local bufopts = { noremap = true, silent = true, buffer = bufnr }
+	-- init runs BEFORE the plugin loads — required for vim.g.rustaceanvim
+	init = function()
+		local lsp = require("config.lsp")
 
-            -- Helper function for toggle notifications
-            local function notify_toggle(option, value)
-              if value then
-                vim.notify("Diagnostic " .. option .. " enabled", vim.log.levels.INFO)
-              else
-                vim.notify("Diagnostic " .. option .. " disabled", vim.log.levels.WARN)
-              end
-            end
+		-- codelldb paths (installed by mason-tool-installer)
+		local extension_path = vim.fn.stdpath("data") .. "/mason/packages/codelldb/extension/"
+		local codelldb_path = extension_path .. "adapter/codelldb"
+		local liblldb_path = extension_path .. "lldb/lib/liblldb.so" -- Linux
 
-            -- Toggle virtual text (end-of-line diagnostics)
-            local function toggle_virtual_text()
-              local config = vim.diagnostic.config()
-              config.virtual_text = not config.virtual_text
-              vim.diagnostic.config(config)
-              notify_toggle("virtual text", config.virtual_text)
-            end
+		vim.g.rustaceanvim = {
+			-- DAP adapter (§14.2)
+			dap = {
+				adapter = require("rustaceanvim.config").get_codelldb_adapter(codelldb_path, liblldb_path),
+			},
 
-            -- Toggle diagnostic signs in the gutter
-            local function toggle_signs()
-              local config = vim.diagnostic.config()
-              config.signs = not config.signs
-              vim.diagnostic.config(config)
-              notify_toggle("signs", config.signs)
-            end
+			tools = {
+				-- Inlay hints off by default (§7.1), toggled with <leader>rh
+				inlay_hints = { auto = false },
+			},
 
-            -- Toggle underlining for diagnostics
-            local function toggle_underline()
-              local config = vim.diagnostic.config()
-              config.underline = not config.underline
-              vim.diagnostic.config(config)
-              notify_toggle("underline", config.underline)
-            end
+			server = {
+				on_attach = function(client, bufnr)
+					-- Shared LSP keymaps (§10)
+					lsp.on_attach(client, bufnr)
 
-            local function toggle_inlay_hints()
-              local is_enabled = vim.lsp.inlay_hint.is_enabled(bufnr)
-              vim.lsp.inlay_hint.enable(bufnr, not is_enabled)
-              if not is_enabled then
-                vim.notify("Inlay hints enabled", vim.log.levels.INFO)
-              else
-                vim.notify("Inlay hints disabled", vim.log.levels.WARN)
-              end
-            end
+					local map = function(lhs, rhs, desc)
+						vim.keymap.set("n", lhs, rhs, { buffer = bufnr, desc = desc })
+					end
 
-            local map = vim.keymap.set
-            -- Keymaps for toggling UI elements
-            map("n", "<leader>udv", toggle_virtual_text, { buffer = bufnr, desc = "Toggle Virtual Text" })
-            map("n", "<leader>uds", toggle_signs, { buffer = bufnr, desc = "Toggle Signs" })
-            map("n", "<leader>udi", toggle_inlay_hints, { buffer = bufnr, desc = "Toggle Inlay Hints" })
-            map("n", "<leader>udu", toggle_underline, { buffer = bufnr, desc = "Toggle Underline" })
-            map("n", "<leader>ld", vim.diagnostic.open_float, { buffer = bufnr, desc = "Line Diagnostics" })
+					-- §12 — Rust-specific keymaps
+					map("<leader>rm", function()
+						vim.cmd.RustLsp("expandMacro")
+					end, "Rust: expand macro")
+					map("<leader>rC", function()
+						vim.cmd.RustLsp("openCargo")
+					end, "Rust: open Cargo.toml")
+					map("<leader>rr", function()
+						vim.cmd.RustLsp("runnables")
+					end, "Rust: runnables")
+					map("<leader>rd", function()
+						vim.cmd.RustLsp("debuggables")
+					end, "Rust: debuggables")
+					map("<leader>re", function()
+						vim.cmd.RustLsp("explainError")
+					end, "Rust: explain error")
+					-- 12.7: toggle inlay hints (off by default, §7.1)
+					map("<leader>rh", function()
+						local enabled = vim.lsp.inlay_hint.is_enabled({ bufnr = bufnr })
+						vim.lsp.inlay_hint.enable(not enabled, { bufnr = bufnr })
+					end, "Rust: toggle inlay hints")
 
-            -- Go to ...
-            map("n", "gd", "<cmd>lua vim.lsp.buf.definition()<CR>", bufopts)
-            map("n", "gD", "<cmd>lua vim.lsp.buf.declaration()<CR>", bufopts)
-            map("n", "gy", "<cmd>lua vim.lsp.buf.type_definition()<CR>", bufopts)
-            map("n", "gi", "<cmd>lua vim.lsp.buf.implementation()<CR>", bufopts)
-            map("n", "gR", "<cmd>lua vim.lsp.buf.references()<CR>", bufopts)
+					-- §16 — Cargo keymaps (set once on first Rust file attach)
+					if not vim.g._cargo_keymaps_set then
+						vim.g._cargo_keymaps_set = true
+						vim.keymap.set("n", "<leader>cb", function()
+							cargo_float("cargo build")
+						end, { desc = "Cargo: build" })
+						vim.keymap.set("n", "<leader>cr", function()
+							local file = vim.fn.expand("%:p")
+							local examples_dir = vim.fn.expand("~/cp/examples/")
+							if vim.startswith(file, examples_dir) then
+								local stem = vim.fn.fnamemodify(file, ":t:r")
+								cargo_float("cd " .. vim.fn.expand("~/cp") .. " && cargo run --example " .. stem)
+							else
+								cargo_float("cargo run")
+							end
+						end, { desc = "Cargo: run" })
+						vim.keymap.set("n", "<leader>cc", function()
+							cargo_float("cargo check")
+						end, { desc = "Cargo: check" })
+						vim.keymap.set("n", "<leader>cl", function()
+							cargo_float("cargo clippy")
+						end, { desc = "Cargo: clippy" })
+					end
+				end,
 
-            -- Peek ...
-            map("n", "K", "<cmd>lua vim.lsp.buf.hover()<CR>", bufopts)
-            map("i", "<C-p>", vim.lsp.buf.signature_help, { buffer = bufnr, desc = "Signature Help" })
-            map("n", "<leader>pd", "<cmd>lua vim.lsp.buf.peek_definition()<CR>", bufopts)
-            map("n", "<leader>pi", "<cmd>lua vim.lsp.buf.peek_implementation()<CR>", bufopts)
-
-            -- References and Symbols
-            map("n", "<leader>fds", "<cmd>lua vim.lsp.buf.document_symbol()<CR>", bufopts)
-            map("n", "<leader>fws", "<cmd>lua vim.lsp.buf.workspace_symbol('')<CR>", bufopts)
-
-            -- Rust-analyzer specific command for workspace symbols including dependencies
-            -- We can prompt the user for a query
-            map("n", "<leader>lwsa", function()
-              local query = vim.fn.input "Workspace Symbols (incl. dependencies): "
-              if query ~= "" then
-                vim.lsp.buf.execute_command {
-                  command = "rust-analyzer.workspace.symbol.dependencies",
-                  arguments = { query },
-                }
-              end
-            end, bufopts)
-
-            -- Call Hierarchy
-            map("n", "<leader>lci", "<cmd>lua vim.lsp.buf.incoming_calls()<CR>", bufopts)
-            map("n", "<leader>lco", "<cmd>lua vim.lsp.buf.outgoing_calls()<CR>", bufopts)
-
-            -- Type Hierarchy
-            map("n", "<leader>lth", "<cmd>lua require('rustaceanvim.type_hierarchy').type_hierarchy()<CR>", bufopts)
-
-            -- Other useful mappings
-            map("n", "gr", "<cmd>lua vim.lsp.buf.rename()<CR>", bufopts)
-            map("n", "<leader>la", "<cmd>lua vim.lsp.buf.code_action()<CR>", bufopts)
-            map("n", "<leader>lf", "<cmd>lua vim.lsp.buf.format({ async = true })<CR>", bufopts)
-          end,
-          settings = {
-            ["rust-analyzer"] = {
-              check = {
-                command = "clippy",
-                inlayHints = {
-                  typeHints = { enable = true },
-                  chainingHints = { enable = true },
-                  parameterHints = { enable = true },
-                },
-              },
-            },
-          },
-        },
-      }
-    end,
-  },
-
-  {
-    "mfussenegger/nvim-dap",
-    -- Place inside the config function of your lazy.nvim spec for "mfussenegger/nvim-dap"
-    config = function()
-      local dap = require "dap"
-      local dap_view = require "dap-view"
-
-      -- Session Control
-      vim.keymap.set("n", "<Leader>dc", dap.continue, { desc = "DAP: Continue" })
-      vim.keymap.set("n", "<Leader>dx", function()
-        dap.disconnect()
-        dap_view.close()
-      end, { desc = "DAP: Disconnect & Close UI" })
-      vim.keymap.set("n", "<Leader>dC", dap.run_to_cursor, { desc = "DAP: Run to Cursor" })
-      vim.keymap.set("n", "<Leader>dt", dap.terminate, { desc = "DAP: Terminate" })
-
-      -- Stepping
-      vim.keymap.set("n", "<Leader>dj", dap.step_over, { desc = "DAP: Step Over" })
-      vim.keymap.set("n", "<Leader>dk", dap.step_into, { desc = "DAP: Step Into" })
-      vim.keymap.set("n", "<Leader>do", dap.step_out, { desc = "DAP: Step Out" })
-
-      -- Breakpoints
-      vim.keymap.set("n", "<Leader>db", dap.toggle_breakpoint, { desc = "DAP: Toggle Breakpoint" })
-      vim.keymap.set("n", "<Leader>dB", function()
-        dap.set_breakpoint(vim.fn.input "Breakpoint condition: ")
-      end, { desc = "DAP: Set Conditional Breakpoint" })
-
-      -- UI Toggles (On-Demand)
-      vim.keymap.set("n", "<Leader>du", dap_view.toggle, { desc = "DAP: Toggle UI (dap-view)" })
-      vim.keymap.set("n", "<Leader>ds", function()
-        local widgets = require "dap.ui.widgets"
-        widgets.centered_float(widgets.scopes)
-      end, { desc = "DAP: View Scopes (float)" })
-      vim.keymap.set("n", "<Leader>dr", dap.repl.open, { desc = "DAP: Open REPL" })
-    end,
-    -- In your lazy.nvim spec for nvim-dap
-    dependencies = {
-      {
-        "igorlfs/nvim-dap-view",
-        config = function()
-          require("dap-view").setup {
-            auto_toggle = false, -- This is the key setting (and the default)
-            -- Other customization for icons, etc. can go here
-          }
-        end,
-      },
-      --... other dependencies like virtual-text
-    },
-  },
-  {
-    "williamboman/mason.nvim",
-    -- Ensure Mason is configured according to its documentation.
-  },
+				settings = {
+					["rust-analyzer"] = {
+						-- §5.1: use clippy; §5.2: manual only (disable auto check-on-save)
+						check = { command = "clippy" },
+						checkOnSave = false,
+						-- §19.1: proc macros enabled
+						procMacro = { enable = true },
+						-- §7 — inlay hint types (hints start disabled via tools.inlay_hints.auto=false)
+						inlayHints = {
+							parameterHints = { enable = false }, -- 7.2: no
+							typeHints = { enable = true }, -- 7.3: yes
+							chainingHints = { enable = true }, -- 7.4: yes
+							closureReturnTypeHints = { enable = "always" }, -- 7.5: yes
+						},
+					},
+				},
+			},
+		}
+	end,
 }
